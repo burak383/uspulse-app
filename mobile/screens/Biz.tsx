@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +14,7 @@ import {
 // bkz. PartnerKonum.tsx'teki aynı açıklama -- react-native'in kendi
 // SafeAreaView'ı yerine react-native-safe-area-context kullanıyoruz.
 import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
@@ -318,6 +319,31 @@ export default function TogetherScreen({ navigation }: { navigation: NavProp }) 
   // üzerine çıktığında) hızı/rotası da otomatik olarak partnerine CANLI
   // gösterilir, sürüş bitince veri hemen silinir (geçmiş tutulmaz). bkz.
   // PartnerKonum.tsx ve drivingLocationTask.ts.
+  //
+  // Android pil kısıtlaması uyarısı: bazı telefonlar (Xiaomi, Samsung, Huawei
+  // vb.) pil tasarrufu için uygulamayı arka planda kapatır ve konum güncellemesi
+  // durur. Uygulama içinden bu ayarın açık/kapalı olduğunu OKUYAMIYORUZ (Expo'da
+  // böyle bir API yok), bu yüzden kullanıcı "Yaptım" deyene kadar gösterilir,
+  // sonra kalıcı olarak gizlenir. Başlangıçta true: kayıtlı değer okunana kadar
+  // uyarı bir an görünüp kaybolmasın.
+  const BATTERY_TIP_KEY = 'uspulse_battery_tip_done_v1';
+  const [batteryTipDone, setBatteryTipDone] = useState(true);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    AsyncStorage.getItem(BATTERY_TIP_KEY)
+      .then((v) => setBatteryTipDone(v === '1'))
+      .catch(() => setBatteryTipDone(false));
+  }, []);
+  const openBatterySettings = () => {
+    Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS').catch(() =>
+      Linking.openSettings(),
+    );
+  };
+  const markBatteryTipDone = () => {
+    setBatteryTipDone(true);
+    AsyncStorage.setItem(BATTERY_TIP_KEY, '1').catch(() => {});
+  };
+
   const toggleLocationSharing = async () => {
     if (locationSharedByMe) {
       const confirmed = await confirmAsync(
@@ -765,6 +791,26 @@ export default function TogetherScreen({ navigation }: { navigation: NavProp }) 
                   </Pressable>
                 </View>
               )}
+            </View>
+          )}
+
+          {locationSharedByMe && Platform.OS === 'android' && !batteryTipDone && (
+            <View style={styles.trackingRow}>
+              <Icon name="battery-alert-variant-outline" size={15} color={colors.primary} />
+              <View style={styles.flex}>
+                <Text style={styles.trackingText}>
+                  Konumun arka planda kesintisiz güncellenmesi için pil ayarını "Kısıtlama yok" (ya da "Optimize
+                  etme") yap. Bazı telefonlar aksi halde uygulamayı kapatıp konumu durdurur.
+                </Text>
+                <View style={styles.batteryActions}>
+                  <Pressable onPress={openBatterySettings}>
+                    <Text style={styles.trackingLink}>Ayarları aç</Text>
+                  </Pressable>
+                  <Pressable onPress={markBatteryTipDone}>
+                    <Text style={styles.trackingLink}>Yaptım</Text>
+                  </Pressable>
+                </View>
+              </View>
             </View>
           )}
 
@@ -1247,6 +1293,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
   },
+  batteryActions: { flexDirection: 'row', gap: 18 },
   privacyList: {
     marginTop: 10,
   },
