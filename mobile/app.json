@@ -2,7 +2,7 @@
   "expo": {
     "name": "UsPulse",
     "slug": "uspulse",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "scheme": "uspulse",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
