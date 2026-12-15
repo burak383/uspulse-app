@@ -9,6 +9,7 @@
 // güncellemesi teslim edebilir; bu görev o an tanımlı değilse güncelleme
 // sessizce kaybolur. Bu yüzden bu dosya AuthContext.tsx'in en üstünde import
 // ediliyor.
+import { Platform } from 'react-native';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as SecureStore from 'expo-secure-store';
@@ -24,6 +25,11 @@ export const BACKGROUND_LOCATION_TASK = 'uspulse-background-location-task';
 // SecureStore (iOS Keychain / Android Keystore) kullanıyoruz, düz AsyncStorage
 // değil -- oturum jetonu hassas bir kimlik bilgisi, bkz. AuthContext.tsx.
 const TOKEN_KEY = 'uspulse_token';
+
+// Bu uygulama sürecinde görev güncel ayarlarla başlatıldı mı (bkz.
+// startBackgroundLocationTracking). Süreç yeniden başlayınca sıfırlanır, böylece
+// eski ayarlarla kalmış bir görev bir sonraki açılışta yenilenir.
+let optionsApplied = false;
 
 TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   if (error) return;
@@ -60,11 +66,25 @@ export async function startBackgroundLocationTracking(): Promise<boolean> {
     const already = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(
       () => false,
     );
-    if (already) return true;
+    if (already) {
+      // Görev daha önce (eski, seyrek aralıklarla) başlatılmış olabilir -- OS
+      // görevi uygulama güncellense bile eski ayarlarıyla sürdürür. Bu
+      // uygulama oturumunda ayarları BİR KEZ yeni değerlerle yeniden uygula.
+      if (optionsApplied) return true;
+      await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
+    }
     await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
       accuracy: Location.Accuracy.Balanced,
-      timeInterval: 5 * 60 * 1000, // en az 5 dakikada bir (Android)
-      distanceInterval: 250, // ya da 250m'den fazla hareket edince
+      // "Anlık" konum için sık güncelleme. Android'de timeInterval + mesafe
+      // filtresi birlikte uygulanır: eskiden 5dk + 250m olduğu için kullanıcı
+      // az hareket ederse (ya da 5dk dolmadan) partner ekranında konum
+      // güncellenmiyor, ancak uygulama açılınca (ön plan) güncelleniyordu.
+      // distanceInterval 0 => mesafe filtresi yok, her 30sn'de bir güncelleme
+      // (durağan olsa da pil yüzdesi güncel kalır).
+      timeInterval: 30 * 1000, // Android: en az 30 sn
+      // iOS timeInterval'ı yok sayar, yalnızca mesafe filtresine bakar; sürekli
+      // güncelleme pil tüketmesin diye iOS'ta 50 m.
+      distanceInterval: Platform.OS === 'ios' ? 50 : 0,
       showsBackgroundLocationIndicator: false,
       pausesUpdatesAutomatically: false,
       foregroundService: {
@@ -73,6 +93,7 @@ export async function startBackgroundLocationTracking(): Promise<boolean> {
         notificationColor: '#FF8F82',
       },
     });
+    optionsApplied = true;
     return true;
   } catch {
     return false;
@@ -80,6 +101,7 @@ export async function startBackgroundLocationTracking(): Promise<boolean> {
 }
 
 export async function stopBackgroundLocationTracking(): Promise<void> {
+  optionsApplied = false;
   try {
     const started = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
     if (started) {

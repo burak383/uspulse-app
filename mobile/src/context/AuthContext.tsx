@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSecureItemAsync, setSecureItemAsync, deleteSecureItemAsync } from '../storage/secureStorage';
@@ -124,6 +124,9 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<Status>('loading');
+  // Açılıştaki refresh() geçici bir hatayla (401 dışı) başarısız olduysa true;
+  // token cihazda durur ve arka planda yeniden denenir.
+  const startupRefreshFailedRef = useRef(false);
   const [user, setUser] = useState<PublicUser | null>(null);
   const [partner, setPartner] = useState<PublicUser | null>(null);
   const [couple, setCouple] = useState<Couple | null>(null);
@@ -500,18 +503,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setAuthToken(stored);
-      try {
-        await refresh();
-      } catch {
-        // Açılışta geçici bir ağ hatası olursa kullanıcı sonsuza dek
-        // "loading" ekranında takılı kalmasın diye signedOut'a düşürüyoruz --
-        // token hâlâ cihazda duruyor, bir sonraki başarılı refresh()'te
-        // (ör. AppState foreground) normal şekilde signedIn'e döner.
-        setStatus('signedOut');
+      // Açılışta geçici bir ağ hatası / zaman aşımı / sunucu 5xx olması
+      // (zayıf sinyal, sunucu yeniden başlıyor vb.) kullanıcıyı çıkış yapmış
+      // gibi Giriş ekranına düşürüyordu -- oysa token cihazda duruyor. Bu
+      // yüzden önce birkaç kez artan bekleme süresiyle tekrar deniyoruz.
+      // (401 zaten refresh() içinde tam çıkış olarak ele alınıyor ve fırlatmıyor.)
+      const retryDelaysMs = [0, 1500, 4000];
+      for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+        if (retryDelaysMs[attempt] > 0) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+        }
+        try {
+          await refresh();
+          return;
+        } catch {
+          // sonraki denemeye geç
+        }
       }
+      // Hâlâ ulaşılamıyorsa kullanıcı sonsuza dek "loading" ekranında kalmasın
+      // diye signedOut'a düşüyoruz, AMA token silinmiyor ve arka planda
+      // yeniden deniyoruz (aşağıdaki efekt) -- bağlantı gelince otomatik
+      // signedIn'e döner.
+      startupRefreshFailedRef.current = true;
+      setError('Sunucuya ulaşılamadı. Bağlantı gelince otomatik olarak devam edilecek.');
+      setStatus('signedOut');
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Açılıştaki refresh() geçici bir hatayla başarısız olduysa (bkz. yukarıdaki
+  // efekt), token hâlâ cihazdadır. signedOut iken periyodik olarak ve uygulama
+  // ön plana her döndüğünde sessizce tekrar deniyoruz; başarılı olursa
+  // refresh() zaten signedIn'e geçirir. Token artık yoksa (ör. 401 ile silindi,
+  // kullanıcı çıkış yaptı) denemeyi bırakıyoruz.
+  useEffect(() => {
+    if (status !== 'signedOut' || !startupRefreshFailedRef.current) return;
+    let cancelled = false;
+    const retry = async () => {
+      const stored = await getSecureItemAsync(TOKEN_KEY).catch(() => null);
+      if (cancelled) return;
+      if (!stored) {
+        startupRefreshFailedRef.current = false;
+        return;
+      }
+      setAuthToken(stored);
+      try {
+        await refresh();
+        startupRefreshFailedRef.current = false;
+        setError(null);
+      } catch {
+        // bir sonraki denemede tekrar
+      }
+    };
+    const interval = setInterval(retry, 15000);
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') retry();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      subscription.remove();
+    };
+  }, [status, refresh]);
 
   // Kullanıcı bildirim iznini ilk seferde reddedip sonra Ayarlar'dan açarsa,
   // uygulamayı yeniden başlatmadan push jetonu hiç kaydolmuyordu -- bu yüzden
@@ -551,6 +604,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refresh]);
 
   const handleAuthResponse = useCallback(async (res: AuthResponse) => {
+    startupRefreshFailedRef.current = false;
     await setSecureItemAsync(TOKEN_KEY, res.token);
     setAuthToken(res.token);
     setUser(res.user);

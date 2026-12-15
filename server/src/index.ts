@@ -18,6 +18,7 @@ import messagesRouter from './routes/messages';
 import loveLanguageRouter from './routes/loveLanguage';
 import weatherRouter from './routes/weather';
 import webhooksRouter from './routes/webhooks';
+import adminRouter from './routes/admin';
 import { UPLOADS_DIR } from './uploads';
 
 // Express 4, async route handler'lar içinde reddedilen (rejected) promise'leri
@@ -92,6 +93,10 @@ app.use('/api/weather', weatherRouter);
 // (mobil uygulamadan gelmiyor), kendi paylaşılan-sır (Bearer) doğrulamasını
 // kendi içinde yapıyor. bkz. routes/webhooks.ts.
 app.use('/api/webhooks', webhooksRouter);
+// Yalnızca sahibin kullandığı yönetim uçları (e-postadan çift kimliği bulma,
+// elle ücretsiz abonelik verme/geri alma). ADMIN_SECRET ayarlı değilse hepsi
+// 501 döner. bkz. routes/admin.ts.
+app.use('/api/admin', adminRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: `Bulunamadı: ${req.method} ${req.path}` });
